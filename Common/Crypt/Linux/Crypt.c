@@ -19,13 +19,141 @@
 #include "Crypt.h"
 
 #include <string.h>
-#include <openssl/hmac.h>
+#include <time.h>
+#include <openssl/bn.h>
+#include <openssl/core_names.h>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/opensslv.h>
+#include <openssl/param_build.h>
+#include <openssl/params.h>
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
-#include <openssl/sha.h>
+
+#if OPENSSL_VERSION_NUMBER < 0x30000000L
+#error "OpenSSL 3.0 or later is required"
+#endif
 
 /// OAEP Pad
 static const BYTE g_rgbOAEPPad[] = { 'T', 'C', 'P', 'A' };
+
+/**
+ *	@brief		Hash a buffer with the given digest
+ *	@details	Uses the OpenSSL EVP digest API.
+ *
+ *	@param		PpMd					Digest algorithm
+ *	@param		PrgbInputMessage		Input message
+ *	@param		PunInputMessageSize		Input message size in bytes
+ *	@param		PrgbDigest				Receives the digest
+ *	@param		PunDigestSize			Expected digest size in bytes
+ *	@retval		RC_SUCCESS				The operation completed successfully.
+ *	@retval		RC_E_FAIL				An unexpected error occurred.
+ */
+_Check_return_
+static unsigned int
+Crypt_Digest(
+	_In_								const EVP_MD*	PpMd,
+	_In_bytecount_(PunInputMessageSize)	const BYTE*		PrgbInputMessage,
+	_In_								unsigned int	PunInputMessageSize,
+	_Out_bytecap_(PunDigestSize)		BYTE*			PrgbDigest,
+	_In_								unsigned int	PunDigestSize)
+{
+	unsigned int unReturnValue = RC_E_FAIL;
+	EVP_MD_CTX* pContext = NULL;
+	unsigned int unDigestLength = 0;
+
+	do
+	{
+		pContext = EVP_MD_CTX_new();
+		if (NULL == pContext)
+			break;
+
+		if (1 != EVP_DigestInit_ex(pContext, PpMd, NULL))
+			break;
+		if (1 != EVP_DigestUpdate(pContext, PrgbInputMessage, PunInputMessageSize))
+			break;
+		if (1 != EVP_DigestFinal_ex(pContext, PrgbDigest, &unDigestLength))
+			break;
+		if (unDigestLength != PunDigestSize)
+			break;
+
+		unReturnValue = RC_SUCCESS;
+	}
+	WHILE_FALSE_END;
+
+	EVP_MD_CTX_free(pContext);
+	return unReturnValue;
+}
+
+/**
+ *	@brief		Build an RSA public key from raw modulus and exponent bytes
+ *	@details	Uses the OpenSSL 3 EVP_PKEY fromdata API.
+ *
+ *	@param		PrgbModulus			Public modulus buffer
+ *	@param		PunModulusSize		Size of public modulus in bytes
+ *	@param		PrgbExponent		Public exponent buffer
+ *	@param		PunExponentSize		Size of public exponent in bytes
+ *	@returns	EVP_PKEY on success, NULL on failure. Caller must EVP_PKEY_free().
+ */
+_Check_return_
+static EVP_PKEY*
+Crypt_CreateRsaPublicKey(
+	_In_bytecount_(PunModulusSize)	const BYTE*		PrgbModulus,
+	_In_							unsigned int	PunModulusSize,
+	_In_bytecount_(PunExponentSize)	const BYTE*		PrgbExponent,
+	_In_							unsigned int	PunExponentSize)
+{
+	EVP_PKEY* pKey = NULL;
+	BIGNUM* pbnModulus = NULL;
+	BIGNUM* pbnExponent = NULL;
+	OSSL_PARAM_BLD* pParamBld = NULL;
+	OSSL_PARAM* pParams = NULL;
+	EVP_PKEY_CTX* pKeyCtx = NULL;
+
+	do
+	{
+		pbnModulus = BN_bin2bn(PrgbModulus, (int)PunModulusSize, NULL);
+		if (NULL == pbnModulus)
+			break;
+
+		pbnExponent = BN_bin2bn(PrgbExponent, (int)PunExponentSize, NULL);
+		if (NULL == pbnExponent)
+			break;
+
+		pParamBld = OSSL_PARAM_BLD_new();
+		if (NULL == pParamBld)
+			break;
+		if (1 != OSSL_PARAM_BLD_push_BN(pParamBld, OSSL_PKEY_PARAM_RSA_N, pbnModulus))
+			break;
+		if (1 != OSSL_PARAM_BLD_push_BN(pParamBld, OSSL_PKEY_PARAM_RSA_E, pbnExponent))
+			break;
+
+		pParams = OSSL_PARAM_BLD_to_param(pParamBld);
+		if (NULL == pParams)
+			break;
+
+		pKeyCtx = EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL);
+		if (NULL == pKeyCtx)
+			break;
+		if (1 != EVP_PKEY_fromdata_init(pKeyCtx))
+			break;
+		if (1 != EVP_PKEY_fromdata(pKeyCtx, &pKey, EVP_PKEY_PUBLIC_KEY, pParams))
+		{
+			EVP_PKEY_free(pKey);
+			pKey = NULL;
+			break;
+		}
+	}
+	WHILE_FALSE_END;
+
+	EVP_PKEY_CTX_free(pKeyCtx);
+	OSSL_PARAM_free(pParams);
+	OSSL_PARAM_BLD_free(pParamBld);
+	BN_free(pbnModulus);
+	BN_free(pbnExponent);
+
+	return pKey;
+}
 
 /**
  *	@brief		Calculate HMAC-SHA-1 on the given message
@@ -49,11 +177,17 @@ Crypt_HMAC(
 	_Out_bytecap_(SHA1_DIGEST_SIZE)			BYTE			PrgbHMAC[SHA1_DIGEST_SIZE])
 {
 	unsigned int unReturnValue = RC_E_FAIL;
+	EVP_MAC* pMac = NULL;
+	EVP_MAC_CTX* pContext = NULL;
 
-	HMAC_CTX *sContext = HMAC_CTX_new();
 	do
 	{
-		unsigned int unHmacLength = SHA1_DIGEST_SIZE;
+		OSSL_PARAM sParams[] = {
+			OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, "SHA1", 0),
+			OSSL_PARAM_construct_end()
+		};
+		size_t unHmacLength = 0;
+
 		memset(PrgbHMAC, 0, SHA1_DIGEST_SIZE);
 
 		// Check parameters
@@ -63,16 +197,29 @@ Crypt_HMAC(
 			break;
 		}
 
-		// Calculate HMAC
-		HMAC_CTX_reset(sContext);
-		HMAC_Init_ex(sContext, PrgbKey, SHA1_DIGEST_SIZE, EVP_sha1(), NULL);
-		HMAC_Update(sContext, PrgbInputMessage, PusInputMessageSize);
-		HMAC_Final(sContext, PrgbHMAC, &unHmacLength);
+		pMac = EVP_MAC_fetch(NULL, "HMAC", NULL);
+		if (NULL == pMac)
+			break;
+
+		pContext = EVP_MAC_CTX_new(pMac);
+		if (NULL == pContext)
+			break;
+
+		if (1 != EVP_MAC_init(pContext, PrgbKey, SHA1_DIGEST_SIZE, sParams))
+			break;
+		if (1 != EVP_MAC_update(pContext, PrgbInputMessage, PusInputMessageSize))
+			break;
+		if (1 != EVP_MAC_final(pContext, PrgbHMAC, &unHmacLength, SHA1_DIGEST_SIZE))
+			break;
+		if (unHmacLength != SHA1_DIGEST_SIZE)
+			break;
+
 		unReturnValue = RC_SUCCESS;
 	}
 	WHILE_FALSE_END;
 
-	HMAC_CTX_free(sContext);
+	EVP_MAC_CTX_free(pContext);
+	EVP_MAC_free(pMac);
 
 	return unReturnValue;
 }
@@ -99,7 +246,6 @@ Crypt_SHA1(
 	unsigned int unReturnValue = RC_E_FAIL;
 	do
 	{
-		SHA_CTX sContext = {0};
 		memset(PrgbSHA1, 0, SHA1_DIGEST_SIZE);
 
 		// Check parameters
@@ -109,23 +255,7 @@ Crypt_SHA1(
 			break;
 		}
 
-		// Calculate SHA-1
-		if (1 != SHA1_Init(&sContext))
-		{
-			unReturnValue = RC_E_FAIL;
-			break;
-		}
-		if (1 != SHA1_Update(&sContext, PrgbInputMessage, PusInputMessageSize))
-		{
-			unReturnValue = RC_E_FAIL;
-			break;
-		}
-		if (1 != SHA1_Final(PrgbSHA1, &sContext))
-		{
-			unReturnValue = RC_E_FAIL;
-			break;
-		}
-		unReturnValue = RC_SUCCESS;
+		unReturnValue = Crypt_Digest(EVP_sha1(), PrgbInputMessage, PusInputMessageSize, PrgbSHA1, SHA1_DIGEST_SIZE);
 	}
 	WHILE_FALSE_END;
 
@@ -155,7 +285,6 @@ Crypt_SHA256(
 
 	do
 	{
-		SHA256_CTX sContext = {{0}};
 		memset(PrgbSHA256, 0, SHA256_DIGEST_SIZE);
 
 		// Check parameters
@@ -165,23 +294,7 @@ Crypt_SHA256(
 			break;
 		}
 
-		// Calculate SHA-256
-		if (1 != SHA256_Init(&sContext))
-		{
-			unReturnValue = RC_E_FAIL;
-			break;
-		}
-		if (1 != SHA256_Update(&sContext, PrgbInputMessage, PunInputMessageSize))
-		{
-			unReturnValue = RC_E_FAIL;
-			break;
-		}
-		if (1 != SHA256_Final(PrgbSHA256, &sContext))
-		{
-			unReturnValue = RC_E_FAIL;
-			break;
-		}
-		unReturnValue = RC_SUCCESS;
+		unReturnValue = Crypt_Digest(EVP_sha256(), PrgbInputMessage, PunInputMessageSize, PrgbSHA256, SHA256_DIGEST_SIZE);
 	}
 	WHILE_FALSE_END;
 
@@ -313,14 +426,13 @@ Crypt_EncryptRSA(
 	_Inout_bytecap_(*PpunEncryptedDataSize)		BYTE*				PrgbEncryptedData)
 {
 	unsigned int unReturnValue = RC_E_FAIL;
-	RSA *pRSAPubKey = NULL;
-	BIGNUM* pbnPublicModulus = NULL;
-	BIGNUM* pbnExponent = NULL;
+	EVP_PKEY* pRSAPubKey = NULL;
+	EVP_PKEY_CTX* pEncryptCtx = NULL;
+	BYTE* pbOaepLabel = NULL;
 
 	do
 	{
-		BYTE rgbPaddedBuffer[MAX_RSA_KEY_BYTES] = {0};
-		unsigned int unPaddedBufferSize = RG_LEN(rgbPaddedBuffer);
+		size_t unEncryptedDataSize = 0;
 
 		// Check input parameters
 		if (NULL == PrgbInputData || 0 == PunInputDataSize ||
@@ -332,82 +444,69 @@ Crypt_EncryptRSA(
 			break;
 		}
 
-		if (*PpunEncryptedDataSize < unPaddedBufferSize)
+		if (*PpunEncryptedDataSize < MAX_RSA_KEY_BYTES)
 		{
 			unReturnValue = RC_E_BUFFER_TOO_SMALL;
 			break;
 		}
 
-		// Initialize RSA Public Key object
-		pRSAPubKey = RSA_new();
+		if (CRYPT_ES_RSAESOAEP_SHA1_MGF1 != PusEncryptionScheme)
+		{
+			unReturnValue = RC_E_INTERNAL;
+			break;
+		}
+
+		pRSAPubKey = Crypt_CreateRsaPublicKey(
+						 PrgbPublicModulus, PunPublicModulusSize,
+						 PrgbPublicExponent, PunPublicExponentSize);
 		if (NULL == pRSAPubKey)
 		{
 			unReturnValue = RC_E_FAIL;
 			break;
 		}
 
-		pbnPublicModulus = BN_bin2bn((const BYTE*)PrgbPublicModulus, PunPublicModulusSize, pbnPublicModulus);
-		if (NULL == pbnPublicModulus)
+		pEncryptCtx = EVP_PKEY_CTX_new(pRSAPubKey, NULL);
+		if (NULL == pEncryptCtx)
 		{
 			unReturnValue = RC_E_FAIL;
 			break;
 		}
 
-		pbnExponent = BN_bin2bn((const BYTE*)PrgbPublicExponent, PunPublicExponentSize, pbnExponent);
-		if (NULL == pbnExponent)
+		// TPM 1.2 OAEP uses SHA-1, MGF1-SHA-1, and the encoding parameter "TCPA".
+		pbOaepLabel = OPENSSL_memdup(g_rgbOAEPPad, sizeof(g_rgbOAEPPad));
+		if (NULL == pbOaepLabel)
 		{
 			unReturnValue = RC_E_FAIL;
 			break;
 		}
-		RSA_set0_key(pRSAPubKey, pbnPublicModulus, pbnExponent, NULL);
 
-		// Add padding to the decrypted data
-		if (CRYPT_ES_RSAESOAEP_SHA1_MGF1 == PusEncryptionScheme)
+		if (1 != EVP_PKEY_encrypt_init(pEncryptCtx) ||
+				1 != EVP_PKEY_CTX_set_rsa_padding(pEncryptCtx, RSA_PKCS1_OAEP_PADDING) ||
+				1 != EVP_PKEY_CTX_set_rsa_oaep_md(pEncryptCtx, EVP_sha1()) ||
+				1 != EVP_PKEY_CTX_set_rsa_mgf1_md(pEncryptCtx, EVP_sha1()) ||
+				1 != EVP_PKEY_CTX_set0_rsa_oaep_label(pEncryptCtx, pbOaepLabel, (int)sizeof(g_rgbOAEPPad)))
 		{
-			int nReturnValue = 0;
-
-			nReturnValue = RSA_padding_add_PKCS1_OAEP(
-							   (BYTE*)rgbPaddedBuffer,
-							   unPaddedBufferSize,
-							   (const BYTE*)PrgbInputData,
-							   PunInputDataSize,
-							   g_rgbOAEPPad,
-							   sizeof(g_rgbOAEPPad));
-
-			if (0 == nReturnValue)
-			{
-				unReturnValue = RC_E_FAIL;
-				break;
-			}
+			unReturnValue = RC_E_FAIL;
+			break;
 		}
-		else
+		// OpenSSL owns the label after a successful set0 call.
+		pbOaepLabel = NULL;
+
+		unEncryptedDataSize = *PpunEncryptedDataSize;
+		if (1 != EVP_PKEY_encrypt(pEncryptCtx, PrgbEncryptedData, &unEncryptedDataSize, PrgbInputData, PunInputDataSize))
 		{
-			unReturnValue = RC_E_INTERNAL;
+			unReturnValue = RC_E_FAIL;
 			break;
 		}
 
-		// Encrypt data with public key.
-		{
-			int nReturnValue = RSA_public_encrypt(
-								   unPaddedBufferSize,
-								   rgbPaddedBuffer,
-								   PrgbEncryptedData,
-								   pRSAPubKey,
-								   RSA_NO_PADDING);
-			if (0 > nReturnValue)
-			{
-				unReturnValue = RC_E_FAIL;
-				break;
-			}
-			*PpunEncryptedDataSize = nReturnValue;
-		}
+		*PpunEncryptedDataSize = (unsigned int)unEncryptedDataSize;
 		unReturnValue = RC_SUCCESS;
 	}
 	WHILE_FALSE_END;
 
-	// Free RSA object and its components (BIGNUM)
-	if (NULL != pRSAPubKey)
-		RSA_free(pRSAPubKey);
+	OPENSSL_free(pbOaepLabel);
+	EVP_PKEY_CTX_free(pEncryptCtx);
+	EVP_PKEY_free(pRSAPubKey);
 
 	return unReturnValue;
 }
@@ -439,12 +538,13 @@ Crypt_VerifySignature(
 	_In_								const UINT32	PunModulusSize)
 {
 	unsigned int unReturnValue = RC_E_FAIL;
-	RSA* pRSAPubKey = NULL;
-	BIGNUM* pbnModulus = NULL;
-	BIGNUM* pbnExponent = NULL;
+	EVP_PKEY* pRSAPubKey = NULL;
+	EVP_PKEY_CTX* pVerifyCtx = NULL;
 
 	do
 	{
+		int nVerifyResult = 0;
+
 		// Check input parameters
 		if (NULL == PrgbMessageHash || 0 == PunMessageHashSize ||
 				NULL == PrgbSignature || 0 == PunSignatureSize ||
@@ -454,54 +554,45 @@ Crypt_VerifySignature(
 			break;
 		}
 
-		// Initialize RSA Public Key object
-		pRSAPubKey = RSA_new();
+		pRSAPubKey = Crypt_CreateRsaPublicKey(
+						 PrgbModulus, PunModulusSize,
+						 RSA_PUB_EXPONENT_KEY_ID_0, sizeof(RSA_PUB_EXPONENT_KEY_ID_0));
 		if (NULL == pRSAPubKey)
 		{
 			unReturnValue = RC_E_FAIL;
 			break;
 		}
 
-		pbnModulus = BN_bin2bn(PrgbModulus, PunModulusSize, pbnModulus);
-		if (NULL == pbnModulus)
+		pVerifyCtx = EVP_PKEY_CTX_new(pRSAPubKey, NULL);
+		if (NULL == pVerifyCtx)
 		{
 			unReturnValue = RC_E_FAIL;
 			break;
 		}
 
-		pbnExponent = BN_bin2bn(RSA_PUB_EXPONENT_KEY_ID_0, sizeof(RSA_PUB_EXPONENT_KEY_ID_0), pbnExponent);
-		if (NULL == pbnExponent)
+		if (1 != EVP_PKEY_verify_init(pVerifyCtx) ||
+				1 != EVP_PKEY_CTX_set_rsa_padding(pVerifyCtx, RSA_PKCS1_PSS_PADDING) ||
+				1 != EVP_PKEY_CTX_set_signature_md(pVerifyCtx, EVP_sha256()) ||
+				1 != EVP_PKEY_CTX_set_rsa_mgf1_md(pVerifyCtx, EVP_sha256()) ||
+				1 != EVP_PKEY_CTX_set_rsa_pss_saltlen(pVerifyCtx, CRYPT_PSS_PADDING_SALT_SIZE))
 		{
 			unReturnValue = RC_E_FAIL;
 			break;
 		}
-		RSA_set0_key(pRSAPubKey, pbnModulus, pbnExponent, NULL);
 
+		nVerifyResult = EVP_PKEY_verify(pVerifyCtx, PrgbSignature, PunSignatureSize, PrgbMessageHash, PunMessageHashSize);
+		if (1 != nVerifyResult)
 		{
-			BYTE prgbDecryptedDigest[sizeof(RSA_PUB_MODULUS_KEY_ID_0)] = {0};
-			int nReturnValue = -1;
-			nReturnValue = RSA_public_decrypt(PunSignatureSize, PrgbSignature, prgbDecryptedDigest, pRSAPubKey, RSA_NO_PADDING);
-			if (-1 == nReturnValue)
-			{
-				unReturnValue = RC_E_FAIL;
-				break;
-			}
-
-			// Verify the signature
-			if (1 != RSA_verify_PKCS1_PSS(pRSAPubKey, PrgbMessageHash, EVP_sha256(), prgbDecryptedDigest, CRYPT_PSS_PADDING_SALT_SIZE))
-			{
-				unReturnValue = RC_E_VERIFY_SIGNATURE;
-				break;
-			}
+			unReturnValue = (0 == nVerifyResult) ? RC_E_VERIFY_SIGNATURE : RC_E_FAIL;
+			break;
 		}
 
 		unReturnValue = RC_SUCCESS;
 	}
 	WHILE_FALSE_END;
 
-	// Free RSA object and its components (BIGNUM)
-	if (NULL != pRSAPubKey)
-		RSA_free(pRSAPubKey);
+	EVP_PKEY_CTX_free(pVerifyCtx);
+	EVP_PKEY_free(pRSAPubKey);
 
 	return unReturnValue;
 }
