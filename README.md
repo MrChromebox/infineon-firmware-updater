@@ -2,12 +2,17 @@
 Infineon TPM firmware updater for Linux with Google patches
 
 ## Build
-Requirements: 
-* openssl-1.1
+Requirements:
+* gcc or clang
+* make
+* pkg-config
+* OpenSSL 3 (`libssl-dev` / `openssl-devel`)
+
 ```sh
-cd TPMFactoryUpd
 make
 ```
+
+The binary is written to `TPMFactoryUpd/TPMFactoryUpd`.
 
 ## HowTo
 
@@ -16,8 +21,13 @@ Thanks to [Krystian Hebel](https://github.com/krystian-hebel) for nice howto
 https://blog.3mdeb.com/2019/2019-04-17-roca/
 
 ## Usage
+The tool talks to the TPM through the kernel driver at `/dev/tpm0` by default.
+That device is typically owned by `root:tss`, so run as root or as a user in
+the `tss` group. Use `/dev/tpm0`, not `/dev/tpmrm0`; firmware update needs
+exclusive access to the TPM.
+
 ```
-$ ./TPMFactoryUpd
+$ ./TPMFactoryUpd/TPMFactoryUpd
   **********************************************************************
   *    Infineon Technologies AG   TPMFactoryUpd   Ver 01.01.2459.00    *
   **********************************************************************
@@ -68,9 +78,9 @@ Parameters:
   Optional parameter. Sets the mode the tool should use to connect to
   the TPM device.
   Possible values for <mode> are:
-  1 - Memory based access (default value, only supported on x86 based systems
+  1 - Memory based access (only supported on x86 based systems
       with PCH TPM support)
-  3 - Linux TPM driver. The <path> option can be set to define a device path
+  3 - Linux TPM driver (default value). The <path> option can be set to define a device path
       (default value: /dev/tpm0)
 
 -dry-run

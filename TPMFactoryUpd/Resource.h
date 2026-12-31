@@ -152,9 +152,9 @@
 #define HELP_LINE36		L"  Optional parameter. Sets the mode the tool should use to connect to"
 #define HELP_LINE37		L"  the TPM device."
 #define HELP_LINE38		L"  Possible values for <mode> are:"
-#define HELP_LINE39		L"  1 - Memory based access (default value, only supported on x86 based systems"
+#define HELP_LINE39		L"  1 - Memory based access (only supported on x86 based systems"
 #define HELP_LINE40		L"      with PCH TPM support)"
-#define HELP_LINE41		L"  3 - Linux TPM driver. The <path> option can be set to define a device path"
+#define HELP_LINE41		L"  3 - Linux TPM driver (default value). The <path> option can be set to define a device path"
 #define HELP_LINE42		L"      (default value: /dev/tpm0)"
 #define HELP_LINE43		L"\n-%ls" /* use with format CMD_DRY_RUN */
 #define HELP_LINE44		L"  Optional parameter. Do everything except actually updating the image."
