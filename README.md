@@ -29,7 +29,7 @@ exclusive access to the TPM.
 ```
 $ ./TPMFactoryUpd/TPMFactoryUpd
   **********************************************************************
-  *    Infineon Technologies AG   TPMFactoryUpd   Ver 01.01.2459.00    *
+  *    Infineon Technologies AG   TPMFactoryUpd   Ver 01.01.2529.00    *
   **********************************************************************
 
 Call: TPMFactoryUpd [parameter] [parameter] ...
@@ -49,6 +49,7 @@ Parameters:
   Possible values for <update-type> are:
    tpm12-PP - TPM1.2 with Physical Presence or Deferred Physical Presence.
    tpm12-takeownership - TPM1.2 with TPM Ownership taken by TPMFactoryUpd.
+   tpm12-ownerauth - TPM1.2 with TPM owner auth.
    tpm20-emptyplatformauth - TPM2.0 with platformAuth set to Empty Buffer.
    config-file - Updates either a TPM1.2 or TPM2.0 to the firmware version
                  configured in the configuration file. Requires the -config parameter.
