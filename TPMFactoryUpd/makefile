@@ -15,27 +15,38 @@
 #
 #FPACK+= -fpack-struct # Don't pack structs globally. This would crash OpenSSL decrypt operation
 
+PKG_CONFIG ?= pkg-config
+OPENSSL_CFLAGS := $(shell $(PKG_CONFIG) --cflags libcrypto)
+OPENSSL_LIBS := $(shell $(PKG_CONFIG) --libs libcrypto)
+
 # Basic compiler options
 CFLAGS+= \
 	-Wall \
 	-Wextra \
-	-std=gnu1x -Wpedantic \
+	-std=gnu11 -Wpedantic \
 	-Wno-missing-field-initializers \
 	-Wshadow \
 	-Wcast-align \
 	-Wswitch-default \
 	-Wunreachable-code \
-	-DLINUX
+	-DLINUX \
+	$(OPENSSL_CFLAGS)
 
 # Additional flags to make the source compile with clang.
+ifneq ($(filter clang,$(notdir $(CC))),)
 CFLAGS+= \
 	-Wno-newline-eof \
 	-Wno-gnu-zero-variadic-macro-arguments \
-	-Wno-cast-align
+	-Wno-cast-align \
+	-Wno-strict-prototypes
+endif
 
 # Export compiler flags to sub-makefiles
 export CFLAGS
+export CPPFLAGS
 export CC
+export AR
+export ARFLAGS
 
 LDFLAGS+=\
 	-lcrypt -L../Common/Crypt \
@@ -44,7 +55,7 @@ LDFLAGS+=\
 	-lfileio -L../Common/FileIO \
 	-ltpmdeviceaccess -L../Common/TpmDeviceAccess \
 	-lconsoleio -L../Common/ConsoleIO \
-	-lcrypto
+	$(OPENSSL_LIBS)
 
 MAIN_TARGET=TPMFactoryUpd
 OBJFILES=\
@@ -117,7 +128,7 @@ TPMFactoryUpd: $(OBJFILES)
 	$(MAKE) -C ../Common/Crypt
 	# And run the actual makefile job
 	$(CC) $^ -o $@ $(CFLAGS) $(LDFLAGS)
-	$(STRIP)
+	$(if $(STRIP),$(STRIP) --strip-unneeded $@)
 
 clean:
 	# Call shared sub-makefiles to cleanup archives

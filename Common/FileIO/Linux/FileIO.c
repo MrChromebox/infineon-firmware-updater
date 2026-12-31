@@ -109,6 +109,7 @@ FileIO_GetBOMType(
 				}
 			}
 			// 3 or 4
+			/* fallthrough */
 			case 3:
 			{
 				if(0x00BFBBEF == (unBom & 0x00FFFFFF))
@@ -119,6 +120,7 @@ FileIO_GetBOMType(
 				}
 			}
 			// 2, 3 or 4
+			/* fallthrough */
 			case 2:
 			{
 				if (0x0000FFFE == (unBom & 0x0000FFFF))

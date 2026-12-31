@@ -13,6 +13,8 @@
 #
 # The makefile imports CC, CXX, CFLAGS etc. from its parent makefile
 #
+ARFLAGS ?= crs
+
 
 MAIN_TARGET=libtpmdeviceaccess.a
 OBJFILES=\

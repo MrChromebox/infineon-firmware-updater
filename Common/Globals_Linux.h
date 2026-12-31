@@ -15,6 +15,7 @@
 #pragma once
 
 // Common include files
+#include <stdint.h>
 #include "Globals.h"
 
 /// @cond SHOW_SAL_DEFINITIONS
@@ -53,9 +54,6 @@
 #define _Out_z_bytecap_(x)
 #define _Out_writes_z_(x)
 /// @endcond
-
-/// Definition of type uint32_t
-typedef unsigned int uint32_t;
 
 #ifndef MAXBYTE
 /// Maximum numerical value of a byte

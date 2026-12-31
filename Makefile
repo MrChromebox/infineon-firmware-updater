@@ -1,4 +1,7 @@
-.PHONY: build
+.PHONY: all build clean
 
-build:
+all build:
 	$(MAKE) -C TPMFactoryUpd all
+
+clean:
+	$(MAKE) -C TPMFactoryUpd clean
