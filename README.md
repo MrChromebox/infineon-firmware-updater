@@ -93,8 +93,10 @@ Parameters:
 
 ## Sources
 Main archive:
-https://gsdview.appspot.com/chromeos-localmirror/distfiles/infineon-firmware-updater-1.1.2459.0.tar.gz
+https://wdl.supermicro.com/wdl/driver/TPM/TPM_FU_v1.01.2529.00_ToolsOnly_Linux_SourceCode.tar.gz
+
+This tree is Infineon TPMFactoryUpd 01.01.2529.00 from that Linux tarball, as
+packaged by https://github.com/crass/infineon-firmware-updater.
 
 Patches:
 * https://chromium.googlesource.com/chromiumos/overlays/chromiumos-overlay/+/master/chromeos-base/infineon-firmware-updater/
-* https://raw.githubusercontent.com/pcengines/apu2-documentation/master/docs/research/openssl_1_1_0.patch
